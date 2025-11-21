@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Cricket Scorer Pro - Full Match</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
+<style>
+    body {
+        font-family: 'Inter', sans-serif;
+    }
+    .score-button {
+        transition: all 0.1s;
+        box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+    }
+    .score-button:active {
+        transform: scale(0.98);
+        box-shadow: none;
+    }
+    .grid-4 {
+        grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+    }
+</style>
+</head>
+<body class="bg-gray-100 min-h-screen p-4 md:p-8">
+
+<div id="root" class="p-0"></div>
+
+<script type="text/babel">
+
+const MATCH_TYPES = {T20: 20, ODI: 50, Test: 1000};
+
+// --- Helper Functions for Formatting ---
+const formatOvers = (balls) => {
+    return `${Math.floor(balls/6)}.${balls%6}`;
+};
+
+const getSR = (runs, balls) => {
+    if (balls === 0) return '0.00';
+    return ((runs / balls) * 100).toFixed(2);
+};
+
+const RunsButton = ({ runs, onClick }) => {
+    let color = 'bg-gray-500';
+    if (runs === 4) color = 'bg-indigo-600';
+    if (runs === 6) color = 'bg-purple-600';
+    if (runs > 0 && runs !== 4 && runs !== 6) color = 'bg-green-600';
+
+    return (
+        <button 
+            className={`score-button ${color} hover:opacity-90 text-white font-bold p-3 rounded-lg text-lg`} 
+            onClick={() => onClick(runs)}
+        >
+            {runs === 0 ? 'Dot (0)' : `${runs} Run${runs > 1 ? 's' : ''}`}
+        </button>
+    );
+};
+
+function App() {
+    const [state, setState] = React.useState({
+        matchSetup: false,
+        matchType: 'T20',
+        oversPerInnings: 20,
+        teamA: { name:'', players:Array(11).fill(''), batsmen:[], totalRuns:0, wickets:0, extras:{wide:0,noBall:0,bye:0,legBye:0}, fallOfWickets:[] },
+        teamB: { name:'', players:Array(11).fill(''), batsmen:[], totalRuns:0, wickets:0, extras:{wide:0,noBall:0,bye:0,legBye:0}, fallOfWickets:[] },
+        tossDone: false,
+        battingTeam:'', bowlingTeam:'',
+        striker:null,
+        nonStriker:null,
+        bowler:null,
+        nextBatsmanIndex:2,
+        ballsInOver:0,
+        overNumber:0,
+        commentary:[],
+        inningsNumber:1,
+        matchOver:false,
+        result:null,
+        target: 0,
+        currentBowlerName: '',
+        bowlerHistory: {} 
+    });
+
+    // --- Handlers ---
+    const handlePlayerInput = (team,index,value) => {
+        setState(s=>{
+            const newPlayers = [...s[team].players];
+            newPlayers[index] = value;
+            return {...s,[team]:{...s[team],players:newPlayers}};
+        });
+    }
+
+    const startMatch = () => {
+        if(!state.teamA.name||!state.teamB.name) return alert("Enter team names");
+        if(state.teamA.players.some(p=>!p)||state.teamB.players.some(p=>!p)) return alert("Enter all 11 players");
+        setState(s=>({ ...s, matchSetup:true, oversPerInnings:MATCH_TYPES[s.matchType]}));
+    }
+    
+    const doToss = (batFirst) => {
+        const battingTeamKey = batFirst==='A'?'A':'B';
+        const bowlingTeamKey = batFirst==='A'?'B':'A';
+        const battingPlayers = battingTeamKey==='A'?state.teamA.players:state.teamB.players;
+        const initialBowlerName = (bowlingTeamKey==='A'?state.teamA.players[10]:state.teamB.players[10]);
+        
+        setState(s=>({
+            ...s,
+            tossDone:true,
+            battingTeam:battingTeamKey,
+            bowlingTeam:bowlingTeamKey,
+            striker: { name:battingPlayers[0], runs:0, balls:0, fours:0, sixes:0 },
+            nonStriker: { name:battingPlayers[1], runs:0, balls:0, fours:0, sixes:0 },
+            nextBatsmanIndex:2,
+            currentBowlerName: initialBowlerName,
+            bowlerHistory: {[initialBowlerName]: { overs: 0, balls: 0, runs: 0, wickets: 0, extras: { wide: 0, noBall: 0 } }},
+            bowler: { name:initialBowlerName, overs:0, balls:0, runs:0, wickets:0, extras:{wide:0,noBall:0} },
+            commentary:[`Toss won by ${batFirst==='A'?s.teamA.name:s.teamB.name}, batting first`, ...s.commentary]
+        }));
+    }
+
+    const checkMatchEnd = (s) => {
+        const battingTeam = s.battingTeam==='A'?s.teamA:s.teamB;
+        
+        // Match over due to overs or all out
+        if (battingTeam.wickets >= 10 || s.overNumber >= s.oversPerInnings) {
+             endInnings();
+             return true;
+        }
+        
+        // Match over due to target reached (only in 2nd innings)
+        if (s.inningsNumber === 2 && battingTeam.totalRuns >= s.target) {
+            endInnings();
+            return true;
+        }
+        return false;
+    }
+
+    const endInnings = () => {
+        setState(s => {
+            const currentBattingTeamKey = s.battingTeam;
+            const currentBattingTeam = s[currentBattingTeamKey==='A'?'teamA':'teamB'];
+            
+            // 1. Innings 1 End
+            if (s.inningsNumber === 1) {
+                const target = currentBattingTeam.totalRuns + 1;
+                const nextBattingTeamKey = s.battingTeam==='A'?'B':'A';
+                const nextBowlingTeamKey = s.battingTeam==='A'?'A':'B';
+                
+                // Get player lists for the swap
+                const nextBattingPlayers = nextBattingTeamKey==='A'?s.teamA.players:s.teamB.players;
+                const initialBowlerName = (nextBowlingTeamKey==='A'?s.teamA.players[10]:s.teamB.players[10]);
+                
+                // FIX: Ensure new strikers are explicitly created from the new batting team players
+                const newStriker = { name: nextBattingPlayers[0], runs:0, balls:0, fours:0, sixes:0 };
+                const newNonStriker = { name: nextBattingPlayers[1], runs:0, balls:0, fours:0, sixes:0 };
+                
+                return {
+                    ...s,
+                    inningsNumber: 2,
+                    target,
+                    battingTeam: nextBattingTeamKey,
+                    bowlingTeam: nextBowlingTeamKey,
+                    
+                    // Critical Fix: Set new batsmen from the correct team list
+                    striker: newStriker,
+                    nonStriker: newNonStriker,
+                    
+                    nextBatsmanIndex: 2,
+                    ballsInOver: 0,
+                    overNumber: 0,
+                    currentBowlerName: initialBowlerName,
+                    bowlerHistory: {[initialBowlerName]: { overs: 0, balls: 0, runs: 0, wickets: 0, extras: { wide: 0, noBall: 0 } }},
+                    bowler: { name: initialBowlerName, overs:0, balls:0, runs:0, wickets:0, extras:{wide:0,noBall:0} },
+                    commentary: [`--- INNINGS BREAK ---. Target is ${target} for ${nextBattingTeamKey==='A'?s.teamA.name:s.teamB.name}`, ...s.commentary],
+                };
+            } 
+            
+            // 2. Innings 2 End (Match Over)
+            else {
+                const teamA = s.teamA;
+                const teamB = s.teamB;
+                let result;
+                
+                // Determine which team was chasing (the current batting team)
+                const chasingTeam = s.battingTeam === 'A' ? teamA : teamB;
+                const targetScore = s.target - 1;
+
+                if (chasingTeam.totalRuns > targetScore) {
+                    result=`${chasingTeam.name} won by ${10 - chasingTeam.wickets} wickets`;
+                } else if (chasingTeam.totalRuns < targetScore) {
+                    const margin = Math.abs(chasingTeam.totalRuns - targetScore);
+                    const winningTeam = s.bowlingTeam === 'A' ? teamA : teamB;
+                    result=`${winningTeam.name} won by ${margin} runs`;
+                } else {
+                    result="Match tied";
+                }
+
+                return {...s, matchOver:true, result};
+            }
+        });
+    }
+    
+    const changeBowlerAutomated = (s) => {
+        const bowlers = s.bowlingTeam==='A'?s.teamA.players:s.teamB.players;
+        const promptMessage = `Over ${s.overNumber + 1} will start. Enter the next bowler:`;
+        
+        // Find a bowler not currently bowling if possible, otherwise suggest the first player
+        const defaultBowler = bowlers.find(p => p !== s.currentBowlerName) || bowlers[0];
+        
+        const nextBowlerName = prompt(promptMessage, defaultBowler);
+        
+        // If the user cancels the prompt, return the state unchanged but without a commentary message
+        if(!nextBowlerName) {
+            return s; 
+        }
+
+        let newBowlerStats = s.bowlerHistory[nextBowlerName];
+        
+        if(!newBowlerStats) {
+            newBowlerStats = { name:nextBowlerName, overs:0, balls:0, runs:0, wickets:0, extras:{wide:0,noBall:0} };
+        }
+
+        return {
+            ...s, 
+            currentBowlerName: nextBowlerName,
+            bowler: newBowlerStats,
+            commentary: [`Bowler changed to ${nextBowlerName} for Over ${s.overNumber + 1}.`, ...s.commentary]
+        };
+    }
+
+    const addRun = (runs) => {
+        setState(s => {
+            if (checkMatchEnd(s)) return s;
+
+            const currentBowler = s.bowler;
+            const currentBowlerName = s.currentBowlerName;
+            const teamKey = s.battingTeam==='A'?'teamA':'teamB';
+            const teamObj = s[teamKey];
+            
+            // 1. Update Balls/Overs
+            let ballsInOver = s.ballsInOver + 1;
+            let overNumber = s.overNumber;
+            let strikeSwap = [1, 3].includes(runs);
+            
+            // 2. Batsman Stats
+            const striker = { ...s.striker, 
+                runs: s.striker.runs + runs, 
+                balls: s.striker.balls + 1,
+                fours: s.striker.fours + (runs === 4 ? 1 : 0),
+                sixes: s.striker.sixes + (runs === 6 ? 1 : 0),
+            };
+
+            // 3. Bowler Stats
+            const newBowlerStats = {
+                ...currentBowler,
+                runs: currentBowler.runs + runs,
+                balls: currentBowler.balls + 1,
+            };
+
+            // 4. Team Stats
+            const newTeamObj = { ...teamObj, totalRuns: teamObj.totalRuns + runs };
+
+            let updatedState = { ...s };
+
+            // 5. Over End Check
+            if (ballsInOver >= 6) {
+                overNumber += 1;
+                ballsInOver = 0;
+                strikeSwap = !strikeSwap; // Strike swaps automatically at over end
+                
+                // Finalize bowler stats for the over
+                newBowlerStats.overs = overNumber; 
+                newBowlerStats.balls = newBowlerStats.overs * 6; 
+            }
+            
+            // 6. Swap Strike
+            const newStriker = strikeSwap ? s.nonStriker : striker;
+            const newNonStriker = strikeSwap ? striker : s.nonStriker;
+
+            // 7. Initial State Update
+            updatedState = { 
+                ...s, 
+                striker: newStriker, 
+                nonStriker: newNonStriker, 
+                bowler: newBowlerStats, 
+                ballsInOver, 
+                overNumber, 
+                [teamKey]: newTeamObj, 
+                commentary: [`${s.striker.name} scored ${runs} run(s)`, ...s.commentary] 
+            };
+            
+            // 8. Save current bowler stats to history
+            updatedState.bowlerHistory = { ...s.bowlerHistory, [currentBowlerName]: newBowlerStats };
+
+            // 9. Automated Bowler Change / Innings End Check
+            if (ballsInOver === 0 && overNumber < s.oversPerInnings) {
+                updatedState = changeBowlerAutomated(updatedState);
+            }
+            
+            checkMatchEnd(updatedState);
+            
+            return updatedState;
+        });
+    }
+
+    const addExtra = (type, runs) => {
+        setState(s => {
+            if (checkMatchEnd(s)) return s;
+
+            // Prompt for runs if it's not a Wide or No-Ball (where runs=1 is standard penalty)
+            let actualRuns = runs;
+            if (type === 'bye' || type === 'legBye') {
+                actualRuns = parseInt(prompt(`Enter ${type} runs:`, 1)) || 0;
+                if (actualRuns === 0) return s;
+            } else if (type === 'noBall' || type === 'wide') {
+                 // For Wd/Nb, 'runs' already includes the penalty run (e.g., Nb button sends 2), 
+                 // we prompt for extra runs *after* the initial 1 run.
+                 const extraRuns = parseInt(prompt(`Enter runs scored *by running* (excluding the 1 penalty run for ${type}):`, 0)) || 0;
+                 actualRuns = 1 + extraRuns; 
+            }
+
+            const currentBowler = s.bowler;
+            const currentBowlerName = s.currentBowlerName;
+            const teamKey = s.battingTeam==='A'?'teamA':'teamB';
+            const teamObj = s[teamKey];
+            
+            // 1. Update Bowler/Team Extras
+            const newBowlerStats = {
+                ...currentBowler,
+                runs: currentBowler.runs + actualRuns,
+                extras: {...currentBowler.extras, [type]: currentBowler.extras[type] + actualRuns}
+            };
+            
+            const newTeamObj = { 
+                ...teamObj, 
+                totalRuns: teamObj.totalRuns + actualRuns,
+                extras: {...teamObj.extras, [type]: teamObj.extras[type] + actualRuns}
+            };
+
+            let striker = s.striker;
+            let nonStriker = s.nonStriker;
+            let ballsInOver = s.ballsInOver;
+            let overNumber = s.overNumber;
+            let strikeSwap = false;
+            let isLegalDelivery = false; 
+            let batsmanRuns = 0;
+
+            // 2. Logic for Wide/No Ball (not a legal delivery)
+            if (type === 'wide' || type === 'noBall') {
+                batsmanRuns = type === 'noBall' ? actualRuns - 1 : 0;
+                
+                if (type === 'noBall') {
+                    striker = { ...s.striker, runs: s.striker.runs + batsmanRuns };
+                }
+                
+                if (actualRuns % 2 !== 0) {
+                    [striker, nonStriker] = [nonStriker, striker];
+                    strikeSwap = true;
+                }
+                
+            } 
+            // 3. Logic for Bye/Leg Bye (counts as a legal delivery)
+            else if (type === 'bye' || type === 'legBye') {
+                isLegalDelivery = true;
+                newBowlerStats.balls = currentBowler.balls + 1;
+                ballsInOver += 1;
+
+                if (actualRuns % 2 !== 0) {
+                     [striker, nonStriker] = [nonStriker, striker];
+                     strikeSwap = true;
+                }
+            }
+            
+            // 4. Check for Over End (only if legal delivery)
+            let updatedState = {...s};
+            if (isLegalDelivery && ballsInOver >= 6) {
+                overNumber += 1;
+                ballsInOver = 0;
+                // If odd number of runs already swapped (strikeSwap is true), don't swap back. If even, swap.
+                if (!strikeSwap) {
+                    [striker, nonStriker] = [nonStriker, striker];
+                }
+                newBowlerStats.overs = overNumber; 
+                newBowlerStats.balls = newBowlerStats.overs * 6;
+            }
+
+            // 5. Update State
+            updatedState = { 
+                ...s, 
+                striker, nonStriker, 
+                bowler: newBowlerStats, 
+                ballsInOver,
+                overNumber,
+                [teamKey]: newTeamObj, 
+                commentary: [`Extra: ${type.toUpperCase()} +${actualRuns}`, ...s.commentary]
+            };
+
+            // 6. Save current bowler stats to history
+            updatedState.bowlerHistory = { ...s.bowlerHistory, [currentBowlerName]: newBowlerStats };
+
+            // 7. Automated Bowler Change / Innings End Check
+            if (isLegalDelivery && ballsInOver === 0 && overNumber < s.oversPerInnings) {
+                updatedState = changeBowlerAutomated(updatedState);
+            }
+            
+            checkMatchEnd(updatedState);
+            
+            return updatedState;
+        });
+    }
+
+    const addWicket = (type = 'Bowled') => {
+        setState(s => {
+            if (checkMatchEnd(s)) return s;
+
+            const teamKey = s.battingTeam==='A'?'teamA':'teamB';
+            const battingTeamObj = s[teamKey];
+            
+            const currentBowler = s.bowler;
+            const currentBowlerName = s.currentBowlerName;
+            
+            // 1. Update Bowler/Team Stats
+            const newBowlerStats = { ...currentBowler, wickets: currentBowler.wickets + 1, balls: currentBowler.balls + 1 };
+            const outBatsmanBalls = s.striker.balls + 1; 
+
+            const newTeamObj = { ...battingTeamObj, 
+                wickets: battingTeamObj.wickets + 1, 
+                fallOfWickets: [...battingTeamObj.fallOfWickets, 
+                    {player: s.striker.name, runs: s.striker.runs, balls: outBatsmanBalls, over: formatOvers(s.overNumber * 6 + s.ballsInOver + 1)}
+                ] 
+            };
+            
+            // 2. Update Balls/Overs
+            let ballsInOver = s.ballsInOver + 1;
+            let overNumber = s.overNumber;
+
+            // 3. Check for Over End
+            if (ballsInOver >= 6) {
+                overNumber += 1;
+                ballsInOver = 0;
+                newBowlerStats.overs = overNumber; 
+                newBowlerStats.balls = newBowlerStats.overs * 6;
+            }
+
+            // 4. New Batsman
+            let nextBatsmanName = newTeamObj.players[s.nextBatsmanIndex];
+            const striker = nextBatsmanName ? { name: nextBatsmanName, runs:0, balls:0, fours:0, sixes:0 } : null;
+            
+            let updatedState = { 
+                ...s, 
+                striker, 
+                bowler: newBowlerStats, 
+                nextBatsmanIndex: s.nextBatsmanIndex + 1, 
+                [teamKey]: newTeamObj, 
+                ballsInOver, 
+                overNumber, 
+                commentary: [`${s.striker.name} OUT (${type})! ${nextBatsmanName ? 'New batsman: ' + nextBatsmanName : ''}`, ...s.commentary] 
+            };
+            
+            // 5. Save current bowler stats to history
+            updatedState.bowlerHistory = { ...s.bowlerHistory, [currentBowlerName]: newBowlerStats };
+            
+            // 6. Automated Bowler Change / Innings End Check
+            if (ballsInOver === 0 && overNumber < s.oversPerInnings) {
+                updatedState = changeBowlerAutomated(updatedState);
+            }
+            
+            checkMatchEnd(updatedState);
+            
+            return updatedState;
+        });
+    }
+
+    const swapStrike = () => setState(s => {
+        if (s.striker && s.nonStriker) {
+            const newState = { ...s, striker: s.nonStriker, nonStriker: s.striker };
+            newState.commentary = [`Strike manually swapped.`, ...s.commentary];
+            return newState;
+        }
+        return s;
+    });
+    
+    // Manual bowler change (optional, but good to keep)
+    const changeBowlerManual = () => {
+        setState(s => {
+            const bowlers = s.bowlingTeam==='A'?s.teamA.players:s.teamB.players;
+            const nextBowlerName = prompt("Enter bowler name from bowling team:", bowlers.find(p => p !== s.currentBowlerName) || bowlers[0]);
+            if(!nextBowlerName) return s;
+
+            let newBowlerStats = s.bowlerHistory[nextBowlerName];
+            
+            if(!newBowlerStats) {
+                newBowlerStats = { name:nextBowlerName, overs:0, balls:0, runs:0, wickets:0, extras:{wide:0,noBall:0} };
+            }
+
+            return {
+                ...s, 
+                currentBowlerName: nextBowlerName,
+                bowler: newBowlerStats,
+                commentary: [`Bowler changed manually to ${nextBowlerName}`, ...s.commentary]
+            };
+        });
+    }
+
+    // --- Render ---
+    // ... (rest of the render methods are unchanged and rely on the handlers above) ...
+
+    if(!state.matchSetup){
+        return <div className="max-w-xl mx-auto bg-white p-6 rounded-xl shadow-2xl space-y-4 border-t-4 border-blue-600">
+            <h1 className="text-3xl font-extrabold text-center text-gray-800">🏏 Match Setup</h1>
+            <div className="space-y-3">
+                <label className="block text-gray-700 font-semibold">Match Format:</label>
+                <select 
+                    className="border border-gray-300 p-3 rounded-lg w-full text-lg focus:ring-blue-500 focus:border-blue-500" 
+                    onChange={e=>setState(s=>({...s, matchType:e.target.value}))} 
+                    value={state.matchType}
+                >
+                    {Object.keys(MATCH_TYPES).map(type => <option key={type} value={type}>{type} ({MATCH_TYPES[type]} Overs)</option>)}
+                </select>
+            </div>
+            
+            <h2 className="text-xl font-bold mt-4 text-blue-600">Team A Setup</h2>
+            <input className="w-full border p-3 rounded-lg my-1 focus:border-blue-500" placeholder="Team A Name" value={state.teamA.name} onChange={e=>setState(s=>({...s,teamA:{...s.teamA,name:e.target.value}}))}/>
+            <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-scroll border p-2 rounded-lg">
+                {[...Array(11)].map((_,i)=> <input key={i} className="border p-2 rounded" placeholder={`Player ${i+1}`} onChange={e=>handlePlayerInput("teamA",i,e.target.value)}/> )}
+            </div>
+
+            <h2 className="text-xl font-bold mt-4 text-blue-600">Team B Setup</h2>
+            <input className="w-full border p-3 rounded-lg my-1 focus:border-blue-500" placeholder="Team B Name" value={state.teamB.name} onChange={e=>setState(s=>({...s,teamB:{...s.teamB,name:e.target.value}}))}/>
+            <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-scroll border p-2 rounded-lg">
+                {[...Array(11)].map((_,i)=> <input key={i} className="border p-2 rounded" placeholder={`Player ${i+1}`} onChange={e=>handlePlayerInput("teamB",i,e.target.value)}/> )}
+            </div>
+            
+            <button className="w-full bg-blue-600 hover:bg-blue-700 text-white p-3 rounded-lg mt-4 font-semibold text-lg shadow-md" onClick={startMatch}>Next: Toss & Start</button>
+        </div>
+    }
+
+    if(!state.tossDone){
+        return <div className="max-w-md mx-auto bg-white p-8 rounded-xl shadow-2xl space-y-6 text-center border-t-4 border-green-600">
+            <h1 className="text-3xl font-extrabold text-gray-800">🪙 Toss Time!</h1>
+            <p className="text-xl text-gray-700 font-semibold">Who won the toss and elected to bat first?</p>
+            <div className="flex justify-center space-x-4">
+                <button className="bg-green-600 hover:bg-green-700 text-white p-3 rounded-lg shadow-md font-bold w-full" onClick={()=>doToss('A')}>{state.teamA.name}</button>
+                <button className="bg-green-600 hover:bg-green-700 text-white p-3 rounded-lg shadow-md font-bold w-full" onClick={()=>doToss('B')}>{state.teamB.name}</button>
+            </div>
+        </div>
+    }
+
+    if(state.matchOver){
+        return <div className="max-w-3xl mx-auto bg-white p-8 rounded-xl shadow-2xl space-y-6 text-center border-t-4 border-red-600">
+            <h1 className="text-4xl font-extrabold text-red-600">🏆 MATCH OVER 🏆</h1>
+            <h2 className="text-2xl font-bold text-gray-800">{state.result}</h2>
+            
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t pt-4">
+                {/* Team A Summary */}
+                <div className="bg-gray-50 p-4 rounded-lg shadow">
+                    <h3 className="text-xl font-bold text-blue-800">{state.teamA.name}: {state.teamA.totalRuns}/{state.teamA.wickets}</h3>
+                    <p className="text-sm text-gray-600">Extras: W:{state.teamA.extras.wide} NB:{state.teamA.extras.noBall} B:{state.teamA.extras.bye} LB:{state.teamA.extras.legBye}</p>
+                    <p className="text-sm mt-2 text-gray-700">FOW: {state.teamA.fallOfWickets.map(f=>`${f.player}(${f.runs})@${f.over}`).join(', ')}</p>
+                </div>
+                
+                {/* Team B Summary */}
+                <div className="bg-gray-50 p-4 rounded-lg shadow">
+                    <h3 className="text-xl font-bold text-blue-800">{state.teamB.name}: {state.teamB.totalRuns}/{state.teamB.wickets}</h3>
+                    <p className="text-sm text-gray-600">Extras: W:{state.teamB.extras.wide} NB:{state.teamB.extras.noBall} B:{state.teamB.extras.bye} LB:{state.teamB.extras.legBye}</p>
+                    <p className="text-sm mt-2 text-gray-700">FOW: {state.teamB.fallOfWickets.map(f=>`${f.player}(${f.runs})@${f.over}`).join(', ')}</p>
+                </div>
+            </div>
+        </div>
+    }
+
+    const battingTeam = state.battingTeam==='A'?state.teamA:state.teamB;
+
+    return <div className="max-w-4xl mx-auto bg-white rounded-xl shadow-2xl border-t-4 border-yellow-500">
+        
+        {/* Match Header */}
+        <div className="p-5 border-b bg-gray-50">
+            <h1 className="text-2xl md:text-3xl font-extrabold text-gray-800">{battingTeam.name} Batting (Innings {state.inningsNumber})</h1>
+            {state.inningsNumber === 2 && <p className="text-lg font-semibold text-green-600">Target: {state.target}</p>}
+        </div>
+
+        {/* Score and Overs Display */}
+        <div className="p-5 grid grid-cols-2 gap-4 border-b">
+            <div>
+                <h2 className="text-5xl font-extrabold text-gray-900 leading-none">
+                    {battingTeam.totalRuns}<span className="text-red-500">/{battingTeam.wickets}</span>
+                </h2>
+                <h2 className="text-xl font-semibold text-gray-600 mt-1">
+                    Overs: {formatOvers(state.overNumber * 6 + state.ballsInOver)} / {state.oversPerInnings}
+                </h2>
+            </div>
+            <div className="text-right">
+                <h2 className="text-xl font-bold text-blue-700">Bowler: {state.bowler.name}</h2>
+                <h3 className="text-md text-gray-700">
+                    {formatOvers(state.bowler.balls)} - R:{state.bowler.runs} - W:{state.bowler.wickets}
+                </h3>
+                <h3 className="text-sm text-gray-500">
+                    Extras: W:{battingTeam.extras.wide} NB:{battingTeam.extras.noBall}
+                </h3>
+            </div>
+        </div>
+
+        {/* Batsmen Display */}
+        <div className="p-5 border-b bg-yellow-50">
+            <div className="space-y-2">
+                <div className={`flex justify-between p-2 rounded ${state.striker && state.striker.name === state.striker.name ? 'bg-yellow-200 shadow-inner' : ''}`}>
+                    <h3 className="font-bold text-lg text-gray-800">{state.striker ? state.striker.name : 'Incoming Batsman'} <span className="text-red-600 text-xs align-top">*</span></h3>
+                    <h3 className="font-bold text-lg text-gray-800">
+                        {state.striker ? `${state.striker.runs} (${state.striker.balls}) SR: ${getSR(state.striker.runs, state.striker.balls)}` : ''}
+                    </h3>
+                </div>
+                <div className="flex justify-between p-2 rounded">
+                    <h3 className="font-semibold text-gray-600">{state.nonStriker ? state.nonStriker.name : 'Incoming Batsman'}</h3>
+                    <h3 className="font-semibold text-gray-600">
+                        {state.nonStriker ? `${state.nonStriker.runs} (${state.nonStriker.balls}) SR: ${getSR(state.nonStriker.runs, state.nonStriker.balls)}` : ''}
+                    </h3>
+                </div>
+            </div>
+        </div>
+
+        {/* Scoring Controls */}
+        <div className="p-5">
+            <h2 className="text-xl font-bold mb-3 text-gray-700">Scoring Controls</h2>
+            <div className="grid grid-cols-4 md:grid-cols-6 gap-3">
+                
+                {/* Run Buttons */}
+                {[0,1,2,3,4,6].map(r => <RunsButton key={r} runs={r} onClick={addRun} />)}
+                
+                {/* Action Buttons */}
+                <button className="score-button bg-red-600 hover:bg-red-700 text-white font-bold p-3 rounded-lg text-lg col-span-2 md:col-span-1" onClick={()=>addWicket('Bowled')}>Wicket</button>
+                <button className="score-button bg-blue-600 hover:bg-blue-700 text-white font-bold p-3 rounded-lg text-lg" onClick={swapStrike}>Swap</button>
+
+                {/* Extra Buttons */}
+                <button className="score-button bg-yellow-400 hover:bg-yellow-500 text-gray-800 font-bold p-3 rounded-lg text-sm" onClick={()=>addExtra('wide', 1)}>Wide (+1)</button>
+                <button className="score-button bg-yellow-400 hover:bg-yellow-500 text-gray-800 font-bold p-3 rounded-lg text-sm" onClick={()=>addExtra('noBall', 2)}>No-Ball (+2)</button>
+                <button className="score-button bg-yellow-400 hover:bg-yellow-500 text-gray-800 font-bold p-3 rounded-lg text-sm" onClick={()=>addExtra('bye', 1)}>Bye</button>
+                <button className="score-button bg-yellow-400 hover:bg-yellow-500 text-gray-800 font-bold p-3 rounded-lg text-sm" onClick={()=>addExtra('legBye', 1)}>Leg-Bye</button>
+                <button className="score-button bg-purple-600 hover:bg-purple-700 text-white font-bold p-3 rounded-lg text-sm col-span-full md:col-span-1" onClick={changeBowlerManual}>Change Bowler</button>
+            </div>
+        </div>
+
+        {/* Commentary */}
+        <div className="bg-gray-100 p-5 rounded-b-xl border-t">
+            <h2 className="text-xl font-bold mb-2 text-gray-700">Live Commentary</h2>
+            <div className="bg-white p-3 rounded-lg max-h-48 overflow-y-auto space-y-1 text-sm text-gray-600">
+                {state.commentary.map((c,i)=> <p key={i} className="border-b border-gray-100 last:border-b-0 pb-1">{c}</p>)}
+            </div>
+        </div>
+    </div>
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+
+</script>
+</body>
+</html>
